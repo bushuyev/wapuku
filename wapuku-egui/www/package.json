@@ -38,6 +38,7 @@
     "webpack-dev-server": "5.2.3"
   },
   "overrides": {
+    "engine.io": "6.6.11",
     "flatted": "3.4.2"
   }
 }

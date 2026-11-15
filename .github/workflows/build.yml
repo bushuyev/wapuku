@@ -2,6 +2,8 @@ name: build
 
 on:
   workflow_dispatch:
+  push:
+    branches: [master]
 
 permissions:
   contents: read
@@ -79,7 +81,8 @@ jobs:
       - name: build-wapuku
         run: |
           cd wapuku/wapuku-egui/www
-          npm i
+          npm ci
+          npm ls engine.io --all
           cd ..
           ./build.sh
 
