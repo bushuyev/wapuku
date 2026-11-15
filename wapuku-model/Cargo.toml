@@ -22,7 +22,7 @@ smartstring = "1.0.1"
 bytes = "1.4"
 log = "0.4.17"
 cgmath = "0.18"
-zip ={ version = "0.6.6", default-features = false, features = ["deflate", "time"]}
+zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2-zlib-rs", "time"] }
 
 uuid = { version = "1.4.1", features = ["v4"]}
 regex = "1.9.5"

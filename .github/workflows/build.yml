@@ -78,13 +78,22 @@ jobs:
           cargo +"$WAPUKU_RUST_TOOLCHAIN" metadata --format-version 1 --filter-platform wasm32-unknown-unknown --locked \
             | python3 -c 'import json, sys; data = json.load(sys.stdin); pkgs = [p for p in data["packages"] if p["name"] == "getrandom" and p["version"] == "0.2.17"]; assert pkgs, "getrandom 0.2.17 missing from metadata"; manifest = pkgs[0]["manifest_path"]; print("getrandom 0.2.17 manifest:", manifest); assert "/vendor/getrandom/" in manifest, manifest'
 
+      - name: Test ZIP loading and header validation
+        working-directory: wapuku
+        run: cargo +"$WAPUKU_RUST_TOOLCHAIN" test --locked -p wapuku-model --test zip_security
+
       - name: build-wapuku
         run: |
           cd wapuku/wapuku-egui/www
           npm ci
+          npm audit --audit-level=low
           npm ls engine.io --all
           cd ..
           ./build.sh
+
+      - name: Audit older frontend lockfile
+        working-directory: wapuku/wapuku-ui/www
+        run: npm audit --package-lock-only --audit-level=low
 
       - name: Setup Pages
         uses: actions/configure-pages@v5

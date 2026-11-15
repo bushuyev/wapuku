@@ -1312,10 +1312,11 @@ fn map_to_wapuku(d_type: &DataType) -> WapukuDataType {
 
 pub fn load_zip(data: Box<Vec<u8>>) -> Result<Vec<(DataFrame, String)>, WapukuError> {
     let mut archive = ZipArchive::new(Cursor::new(data.as_slice()))?;
+    archive.validate_header_consistency()?;
     archive
         .file_names()
-        .map(|s| String::from(s))
-        .collect::<Vec<String>>()
+        .map(|name| name.map(|name| name.into_owned()))
+        .collect::<ZipResult<Vec<String>>>()?
         .into_iter()
         .map(|file| {
             let mut bytes = Vec::new();
