@@ -9,8 +9,7 @@ use std::sync::{Arc, Mutex};
 use egui::{Align, Align2, Color32, emath, epaint, Frame, Layout, Pos2, Rect, Stroke, Vec2};
 use log::{debug, error};
 use rfd;
-use wapuku_model::data_type::WapukuDataType;
-use wapuku_model::model::{ColumnsPlot, Corrs, DataLump, Filter, Histogram, SummaryColumn, SummaryColumnType, WaFrame, WaModelId};
+use wapuku_model::model::{ColumnsPlot, Corrs, DataLump, Filter, Histogram, SummaryColumn, WaFrame, WaModelId};
 
 use crate::edit_models::{FilterNewConditionCtx, SummaryActionsCtx};
 use crate::model_views::{LayoutRequest, View};
@@ -23,13 +22,13 @@ pub enum UIAction {
 
 #[derive(Debug)]
 pub enum ActionRq {
-    LoadFrame { name_ptr: u32, data_ptr: u32 },
-    Histogram { frame_id:u128, name_ptr: u32 },
-    Convert { frame_id:u128, name_ptr: u32, pattern_ptr: u32, to_type_ptr:u32 },
-    DataLump { frame_id:u128, offset:usize, limit:usize},
-    ApplyFilter { frame_id:u128, filter:Filter},
-    Corr { frame_id:u128, column_vec_ptr: u32 },
-    PlotColumns { frame_id:u128, column_vec_ptr: u32 },
+    LoadFrame { name: String, data: Vec<u8> },
+    Histogram { frame_id: u128, name: String },
+    Convert { frame_id: u128, name: String, pattern: String },
+    DataLump { frame_id: u128, offset: usize, limit: usize },
+    ApplyFilter { frame_id: u128, filter: Filter },
+    Corr { frame_id: u128, columns: Vec<String> },
+    PlotColumns { frame_id: u128, columns: Vec<String> },
 }
 
 #[derive(Debug)]
@@ -395,17 +394,11 @@ impl eframe::App for WapukuApp {
 
                     let model_for_file_callback = Rc::clone(&self.model);
                     wasm_bindgen_futures::spawn_local(async move {
-                        let file_op = task.await;
-                        if let Some(file) = file_op {
-                            debug!("file=>{:?}<", file.file_name());
-
-                            // debug!("wapuku: load size={} bytes_vec={:?}", bytes_vec.len(), bytes_vec);
-
+                        if let Some(file) = task.await {
+                            let name = file.file_name();
+                            let data = file.read().await;
                             model_for_file_callback.borrow_mut().queue_action(
-                                ActionRq::LoadFrame {
-                                    name_ptr: Box::into_raw(Box::new(Box::new(file.file_name()))) as u32,
-                                    data_ptr: Box::into_raw(Box::new(Box::new(file.read().await))) as u32,
-                                }
+                                ActionRq::LoadFrame { name, data },
                             );
                         }
                     });
@@ -414,30 +407,15 @@ impl eframe::App for WapukuApp {
                 ui.separator();
                 ui.label("Load sample:");
                 if ui.button("Sample 1").clicked() {
-                    let model_for_file_callback = Rc::clone(&self.model);
-                    wasm_bindgen_futures::spawn_local(async move {
-                        // debug!("wapuku: sample1 size={} bytes_vec={:?}", bytes_vec.len(), bytes_vec);
-
-                        if let Ok(mut model_borrowed_mut) = model_for_file_callback.try_borrow_mut() {
-                            model_borrowed_mut.queue_action(
-                                ActionRq::LoadFrame {
-                                    name_ptr: Box::into_raw(Box::new(Box::new(String::from("Sample 1.parquet")))) as u32,
-                                    data_ptr: Box::into_raw(Box::new(Box::new(include_bytes!("../www/data/userdata1.parquet").to_vec()))) as u32,
-                                });
-                        }
+                    self.model.borrow_mut().queue_action(ActionRq::LoadFrame {
+                        name: "Sample 1.parquet".into(),
+                        data: include_bytes!("../www/data/userdata1.parquet").to_vec(),
                     });
                 }
                 if ui.button("Sample 2").clicked() {
-                    let model_for_file_callback = Rc::clone(&self.model);
-                    wasm_bindgen_futures::spawn_local(async move {
-                        if let Ok(mut model_borrowed_mut) = model_for_file_callback.try_borrow_mut() {
-                            model_borrowed_mut.queue_action(
-                                ActionRq::LoadFrame {
-                                    name_ptr: Box::into_raw(Box::new(Box::new(String::from("Sample 2.parquet")))) as u32,
-                                    data_ptr: Box::into_raw(Box::new(Box::new(include_bytes!("../www/data/userdata2.parquet").to_vec()))) as u32,
-                                }
-                            );
-                        }
+                    self.model.borrow_mut().queue_action(ActionRq::LoadFrame {
+                        name: "Sample 2.parquet".into(),
+                        data: include_bytes!("../www/data/userdata2.parquet").to_vec(),
                     });
                 }
                 ui.separator();
