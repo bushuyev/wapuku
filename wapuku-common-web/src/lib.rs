@@ -1,36 +1,17 @@
 use wasm_bindgen::prelude::*;
-pub mod workers;
-pub mod allocator;
 
+pub mod allocator;
+#[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
+pub mod pool;
+
+// The older WebGPU frontend still uses its own closure-based protocol.
+#[cfg(feature = "legacy-ui")]
+pub mod workers;
+#[cfg(feature = "legacy-ui")]
+pub use workers::run_in_pool;
 
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(js_namespace = console)]
     pub fn log(s: &str);
-}
-
-
-
-#[wasm_bindgen]
-pub fn init_worker(ptr: u32) {
-    // log(format!("wapuku: init_worker={}", ptr).as_str());
-
-    let closure = unsafe { Box::from_raw(ptr as *mut Box<dyn FnOnce() + Send>) };
-    (*closure)();
-}
-
-#[wasm_bindgen]
-pub fn init_pool(_threads: usize) {
-    // The app's background work currently runs through a dedicated Web Worker,
-    // so this initialization hook only needs to preserve the JS-facing API.
-}
-
-
-#[wasm_bindgen]
-pub fn run_in_pool(ptr: u32) {
-    log("wapuku::run_in_pool");
-
-    let closure = unsafe { Box::from_raw(ptr as *mut Box<dyn FnOnce() + Send>) };
-    (*closure)();
-
 }

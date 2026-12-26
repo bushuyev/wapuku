@@ -1,47 +1,42 @@
-
-
-export function setupWorker(worker, init, run_in_pool, init_worker, init_pool){
-
-    console.log("setupWorker: init="+init);
-
-    worker.onmessage = async event => {
-
-        console.log("wapuku: worker on msg init 1: "+event.data);
-
-        await init(undefined, event.data[1]);
-
-        if (event.data[0] === "init_pool") {
-
-
-            await init_pool(4);
-
-            console.log("wapuku: pool init done");
-
-            postMessage("done");
-
-        } else if (event.data[0] === "init_worker") {
-
-            postMessage("done");
-
-            console.log("init worker done");
-
-            init_worker(event.data[2]);
-        }
-
-        worker.onmessage = async event => {
-
-            console.log("wapuku: worker on msg init 2: "+event.data);
-
-            switch (event.data[0]) {
-
-                case "run_in_pool":
-                    console.log("run_in_pool");
-
-                    return  run_in_pool(event.data[1]);
-                default:
-                    console.error("wapuku: no "+event.data[0]);
+export async function startPool(threaded, threads) {
+    const { memory } = await threaded.default();
+    const module = threaded.worker_module();
+    const workers = [];
+    let timeout;
+    try {
+        await new Promise((resolve, reject) => {
+            timeout = setTimeout(() => reject(new Error('Rayon startup timed out')), 30000);
+            // build_global waits for its threads. Only the coordinator may block.
+            for (let i = 0; i <= threads; i++) {
+                const coordinator = i === threads;
+                const name = coordinator ? 'wapuku-model' : 'wapuku-rayon-' + i;
+                const worker = new Worker('./wasm-worker.js', { name });
+                workers.push(worker);
+                worker.onerror = event => reject(new Error(name + ': ' + event.message));
+                if (coordinator) {
+                    worker.onmessage = ({ data }) => {
+                        if (data === threads) resolve();
+                        else reject(new Error('Unexpected Rayon pool size'));
+                    };
+                }
+                worker.postMessage({ module, memory, threads, coordinator });
             }
-        }
+        });
+        return workers;
+    } catch (error) {
+        for (const worker of workers) worker.terminate();
+        throw error;
+    } finally {
+        clearTimeout(timeout);
+    }
+}
 
+export function runWorker(wasm, { module, memory, threads, coordinator }) {
+    wasm.initSync({ module, memory });
+    if (coordinator) {
+        self.postMessage(wasm.init_pool(threads));
+        wasm.run_in_pool();
+    } else {
+        wasm.init_worker();
     }
 }

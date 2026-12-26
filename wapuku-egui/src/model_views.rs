@@ -139,14 +139,14 @@ impl View for Summary {
                             debug!("➡➡➡➡");
                             model_ctx.queue_action(ActionRq::Corr {
                                 frame_id: self.frame_id(),
-                                column_vec_ptr: Box::into_raw(Box::new(Box::<Vec<String>>::new(model_ctx.summary_actions_ctx().get_columns_for_corr(self.frame_id())))) as u32,
+                                columns: model_ctx.summary_actions_ctx().get_columns_for_corr(self.frame_id()),
                             });
                         }
 
                         if ui.button("📈").clicked() {
                             model_ctx.queue_action(ActionRq::PlotColumns {
                                 frame_id: self.frame_id(),
-                                column_vec_ptr: Box::into_raw(Box::new(Box::<Vec<String>>::new(model_ctx.summary_actions_ctx().get_columns_for_corr(self.frame_id())))) as u32,
+                                columns: model_ctx.summary_actions_ctx().get_columns_for_corr(self.frame_id()),
                             });
                         }
                     });
@@ -188,9 +188,8 @@ impl View for Summary {
 
                                                 model_ctx.queue_action(ActionRq::Convert {
                                                     frame_id: self.frame_id(),
-                                                    name_ptr: Box::into_raw(Box::new(Box::new(String::from(column_summary.name())))) as u32,
-                                                    pattern_ptr: Box::into_raw(Box::new(Box::new(String::from(model_ctx.summary_actions_ctx().pattern())))) as u32,
-                                                    to_type_ptr: Box::into_raw(Box::new(Box::new(model_ctx.summary_actions_ctx().to_type().clone()))) as u32//TODO other
+                                                    name: String::from(column_summary.name()),
+                                                    pattern: String::from(model_ctx.summary_actions_ctx().pattern()),
                                                 });
                                             }
                                         });
@@ -228,7 +227,7 @@ impl View for Summary {
                         if ui.button("H").clicked() {
                             model_ctx.queue_action(ActionRq::Histogram {
                                 frame_id: self.frame_id(),
-                                name_ptr: Box::into_raw(Box::new(Box::<String>::new(column_summary.name().into()))) as u32,
+                                name: column_summary.name().into(),
                             });
                         }
                         if ui.checkbox(model_ctx.summary_actions_ctx_mut().get_selected_for_corr(self.frame_id(), column_summary.name().into()), "C").clicked() {
@@ -237,7 +236,7 @@ impl View for Summary {
                             //
                             //     model_ctx.queue_action(ActionRq::Corr {
                             //         frame_id: self.frame_id(),
-                            //         column_vec_ptr: Box::into_raw(Box::new(Box::<Vec<String>>::new(model_ctx.summary_actions_ctx().get_columns_for_corr(self.frame_id())))) as u32,
+                            //         columns: model_ctx.summary_actions_ctx().get_columns_for_corr(self.frame_id()),
                             //     });
                             // }
                         }
@@ -596,7 +595,7 @@ impl View for Corrs {
             if ui.button("Plot data").clicked() {
                 model_ctx.queue_action(ActionRq::PlotColumns {
                     frame_id: *self.frame_id(),
-                    column_vec_ptr: Box::into_raw(Box::new(Box::<Vec<String>>::new(self.columns().clone()))) as u32,
+                    columns: self.columns().clone(),
                 });
             }
         });
@@ -822,21 +821,14 @@ impl View for DataLump {
 
 
         }).body(|body| {
-            let mut data_iter = self.data().iter();
-
             body.rows(2. * text_height, self.data().len(), |mut row| {
-                // let column_summary = &self.data()[row_index];
-
-                if let Some(row_data) = data_iter.next(){
-                    row_data.iter().for_each(|col_data|{
-                        row.col(|ui| {
-                            ui.label(col_data.as_ref().map(|v|v.clone()).unwrap_or(String::from("n/a")));
-                        });
+                // egui skips rows above the viewport.
+                for cell in &self.data()[row.index()] {
+                    row.col(|ui| {
+                        ui.label(cell.as_deref().unwrap_or("n/a"));
                     });
                 }
-
-
-            })
+            });
         });
     }
 

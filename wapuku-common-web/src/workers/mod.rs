@@ -166,3 +166,11 @@ fn worker_backend_available() -> bool {
 
     name.as_string().as_deref() == Some("SharedArrayBuffer")
 }
+
+// Only the archived WebGPU client uses this protocol. Use distinct JS names
+// so it can link alongside the shared-memory Rayon bootstrap.
+#[wasm_bindgen(js_name = legacy_run)]
+pub fn run_in_pool(ptr: u32) {
+    let mut closure = unsafe { Box::from_raw(ptr as *mut Box<dyn FnMut()>) };
+    closure();
+}

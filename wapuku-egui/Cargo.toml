@@ -12,6 +12,9 @@ name = "wapuku-egui"
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+wasm-smoke = ["dep:polars-core"]
+
 [dependencies]
 env_logger = "0.10.0"
 log = "0.4.17"
@@ -40,6 +43,8 @@ serde = { version = "1", features = ["derive"] }
 
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+crossbeam-channel = "0.5"
+polars-core = { version = "0.53", default-features = false, optional = true }
 console_error_panic_hook = "0.1.7"
 console_log = "1.0.0"
 

@@ -1,5 +1,4 @@
-import {setupWorker} from "../../wapuku-common-web/www/wasm-worker-base";
-import init, {run_in_pool, init_worker, init_pool} from '../pkg/wapuku_egui';
+import * as wasm from '../pkg/threaded/wapuku_egui';
+import { runWorker } from '../../wapuku-common-web/www/wasm-worker-base.js';
 
-
-setupWorker(self, init, run_in_pool, init_worker, init_pool);
+self.onmessage = ({ data }) => runWorker(wasm, data);

@@ -13,6 +13,9 @@ edition = "2021"
 crate-type = ["cdylib", "rlib"]
 
 
+[features]
+legacy-ui = []
+
 [dependencies]
 log = "0.4.17"
 js-sys = "0.3.63"
@@ -28,6 +31,10 @@ web-sys = { version = "=0.3.64", features = [
     "WorkerGlobalScope"
 ]}
 
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+rayon = "1.12"
+crossbeam-channel = "0.5"
 
 [dev-dependencies]
 simplelog = "0.10.2"

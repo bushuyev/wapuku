@@ -1,77 +1,44 @@
 #!/bin/sh
-
 set -eu
 
-SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-cd "$SCRIPT_DIR"
-
-RUST_TOOLCHAIN=${WAPUKU_RUST_TOOLCHAIN:-nightly}
-
-cargo_toolchain() {
-    cargo +"$RUST_TOOLCHAIN" "$@"
-}
-
-build_vendor_wasm_bindgen() {
-    (
-        cd "$1"
-        cargo +"$RUST_TOOLCHAIN" build --locked --bin wasm-bindgen
-    )
-}
-
-# The GitHub Pages deployment cannot set the COOP/COEP headers required for
-# shared Wasm memory. Build the app as a normal single-memory Wasm module; the
-# worker wrapper falls back to inline execution when shared memory is unavailable.
-
-rm -rf pkg
-rm -rf www/dist
-
-cargo_toolchain metadata --manifest-path ../Cargo.toml --format-version 1 --filter-platform wasm32-unknown-unknown --locked \
-    | python3 -c 'import json, sys; data = json.load(sys.stdin); pkgs = [p for p in data["packages"] if p["name"] == "getrandom" and p["version"] == "0.2.17"]; assert pkgs, "getrandom 0.2.17 missing from metadata"; manifest = pkgs[0]["manifest_path"]; print("getrandom 0.2.17 manifest:", manifest); assert "/vendor/getrandom/" in manifest, manifest'
-
-cargo_toolchain build --manifest-path ../Cargo.toml -p wapuku-egui --locked --target-dir ./target --target wasm32-unknown-unknown --release -Z build-std=std,panic_abort --features getrandom/js
-
-if [ -x ../vendor/wbg114/cli/target/debug/wasm-bindgen ]; then
-    ../vendor/wbg114/cli/target/debug/wasm-bindgen \
-        --out-dir ./pkg \
-        --target web \
-        ./target/wasm32-unknown-unknown/release/wapuku_egui.wasm
-elif [ -f ../vendor/wbg114/cli/Cargo.toml ]; then
-    build_vendor_wasm_bindgen ../vendor/wbg114/cli
-    ../vendor/wbg114/cli/target/debug/wasm-bindgen \
-        --out-dir ./pkg \
-        --target web \
-        ./target/wasm32-unknown-unknown/release/wapuku_egui.wasm
-elif command -v wasm-bindgen >/dev/null 2>&1; then
-    wasm-bindgen --out-dir ./pkg --target web ./target/wasm32-unknown-unknown/release/wapuku_egui.wasm
-elif [ -x ../vendor/wasm-bindgen-cli/crates/cli/target/debug/wasm-bindgen ]; then
-    ../vendor/wasm-bindgen-cli/crates/cli/target/debug/wasm-bindgen \
-        --out-dir ./pkg \
-        --target web \
-        ./target/wasm32-unknown-unknown/release/wapuku_egui.wasm
-elif [ -f ../vendor/wasm-bindgen-cli/crates/cli/Cargo.toml ]; then
-    build_vendor_wasm_bindgen ../vendor/wasm-bindgen-cli/crates/cli
-    ../vendor/wasm-bindgen-cli/crates/cli/target/debug/wasm-bindgen \
-        --out-dir ./pkg \
-        --target web \
-        ./target/wasm32-unknown-unknown/release/wapuku_egui.wasm
-elif [ -d ../../wasm-bindgen ]; then
-    (
-        cd ../../wasm-bindgen
-        cargo +"$RUST_TOOLCHAIN" build --locked --package wasm-bindgen-cli --bin wasm-bindgen
-        ./target/debug/wasm-bindgen \
-            --out-dir ../wapuku/wapuku-egui/pkg \
-            --target web \
-            ../wapuku/wapuku-egui/target/wasm32-unknown-unknown/release/wapuku_egui.wasm
-    )
-else
-    echo "wapuku-egui: need a wasm-bindgen CLI binary or ../../wasm-bindgen checkout" >&2
-    exit 1
+cd "$(dirname "$0")"
+toolchain=${WAPUKU_RUST_TOOLCHAIN:-nightly}
+bindgen=../vendor/wbg114/cli/target/debug/wasm-bindgen
+if [ ! -x "$bindgen" ]; then
+    (cd ../vendor/wbg114/cli && cargo +"$toolchain" build --locked --bin wasm-bindgen)
 fi
 
-(cd www && npm run build:main && npm run build:worker)
-#wasm2wat --enable-threads ./target/wasm32-unknown-unknown/release/wapuku_egui.wasm > ./pkg/wapuku_egui.wat
-## Note the usage of `--target no-modules` here which is required for passing
-## the memory import to each wasm module.
+features=getrandom/js
+out=./pkg
+if [ "${1:-}" = --test ]; then
+    features=$features,wasm-smoke
+    out=./target/smoke
+fi
 
-  
-#wasm2wat --enable-threads ./pkg/wapuku_egui_bg.wasm > ./pkg/wapuku_egui_bg.wat
+build_wasm() {
+    target_dir=$1
+    out_dir=$2
+    shift 2
+    cargo +"$toolchain" rustc --lib --manifest-path ../Cargo.toml -p wapuku-egui --locked \
+        --target-dir "$target_dir" --target wasm32-unknown-unknown --release \
+        -Z build-std=std,panic_abort --features "$features" -- "$@"
+    "$bindgen" --target web --out-dir "$out_dir" \
+        "$target_dir/wasm32-unknown-unknown/release/wapuku_egui.wasm"
+}
+
+# The CLI uses these linker symbols to allocate a stack and TLS per worker.
+RUSTFLAGS="--cfg=web_sys_unstable_apis -Ctarget-feature=+atomics,+bulk-memory,+mutable-globals \
+-Clink-arg=--shared-memory -Clink-arg=--max-memory=4294967296 -Clink-arg=--import-memory \
+-Clink-arg=--export=__wasm_init_tls -Clink-arg=--export=__tls_size \
+-Clink-arg=--export=__tls_align -Clink-arg=--export=__tls_base" \
+    build_wasm ./target "$out/threaded" -Clink-arg=--export=__heap_base
+
+# GitHub Pages and other non-isolated hosts cannot instantiate shared memory.
+build_wasm ./target/inline "$out"
+
+if [ "${1:-}" = --test ]; then
+    echo '{"type":"module"}' > "$out/package.json"
+    node www/test-viewer.mjs
+elif [ "${1:-}" != --wasm-only ]; then
+    (cd www && npm run build:clean && npm run build:main && npm run build:worker)
+fi

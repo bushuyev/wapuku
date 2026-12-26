@@ -25,49 +25,11 @@ jobs:
           path: wapuku
           ref: master
 
-      - name: Checkout my crossbeam
-        uses: actions/checkout@v6
-        with:
-          repository: bushuyev/crossbeam
-          path: crossbeam
-          ref: my_master
-
-      - name: Checkout my rayon
-        uses: actions/checkout@v6
-        with:
-          repository: bushuyev/rayon
-          path: rayon
-          ref: my_master_polars_0_35_2
-
-      - name: Checkout my polars
-        uses: actions/checkout@v6
-        with:
-          repository: bushuyev/polars
-          path: polars
-          ref: my_main_0_35_2
-
-      - name: Checkout wasm-bindgen
-        uses: actions/checkout@v6
-        with:
-          repository: bushuyev/wasm-bindgen
-          path: wasm-bindgen
-          ref: my_main
-
-#      - uses: actions-rust-lang/setup-rust-toolchain@v1
-#        with:
-#          toolchain: nightly
-
       - name: install rust
         run: |
           curl -y --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
           rustup toolchain install "$WAPUKU_RUST_TOOLCHAIN" --profile minimal --component rust-src
           rustup target add wasm32-unknown-unknown --toolchain "$WAPUKU_RUST_TOOLCHAIN"
-
-      - name: install wasm-pack
-        run: |
-          ls -R /home/runner/work/
-          rustup toolchain list
-          curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
 
       - name: verify wapuku checkout
         run: |
@@ -78,9 +40,9 @@ jobs:
           cargo +"$WAPUKU_RUST_TOOLCHAIN" metadata --format-version 1 --filter-platform wasm32-unknown-unknown --locked \
             | python3 -c 'import json, sys; data = json.load(sys.stdin); pkgs = [p for p in data["packages"] if p["name"] == "getrandom" and p["version"] == "0.2.17"]; assert pkgs, "getrandom 0.2.17 missing from metadata"; manifest = pkgs[0]["manifest_path"]; print("getrandom 0.2.17 manifest:", manifest); assert "/vendor/getrandom/" in manifest, manifest'
 
-      - name: Test ZIP loading and header validation
+      - name: Test model and file readers
         working-directory: wapuku
-        run: cargo +"$WAPUKU_RUST_TOOLCHAIN" test --locked -p wapuku-model --test zip_security
+        run: cargo +"$WAPUKU_RUST_TOOLCHAIN" test --locked -p wapuku-model --features parquet
 
       - name: build-wapuku
         run: |
@@ -89,6 +51,7 @@ jobs:
           npm audit --audit-level=low
           npm ls engine.io --all
           cd ..
+          ./build.sh --test
           ./build.sh
 
       - name: Audit older frontend lockfile

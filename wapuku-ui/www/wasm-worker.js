@@ -1,5 +1,9 @@
-import {setupWorker} from "../../wapuku-common-web/www/wasm-worker-base";
-import init, {run_in_pool, init_worker, init_pool} from '../pkg/wapuku_ui';
+import init, { legacy_run } from '../pkg/wapuku_ui';
 
-
-setupWorker(self, init, run_in_pool, init_worker, init_pool);
+self.onmessage = async ({ data: [, memory] }) => {
+    await init({ memory });
+    self.onmessage = ({ data: [command, ptr] }) => {
+        if (command === 'run_in_pool') legacy_run(ptr);
+    };
+    self.postMessage('done');
+};

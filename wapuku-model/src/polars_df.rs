@@ -219,14 +219,11 @@ impl PolarsData {
     fn group_by_categoric(&self, frame_id: u128, column: String) -> Result<Histogram, WapukuError> {
         debug!("group_by_categoric column={:?}", column);
 
-        let groupby_df = self
-            .df
-            .clone()
-            .lazy()
-            .group_by([col(column.as_str())])
-            .agg([len().alias("count")])
-            .sort(["count"], SortMultipleOptions::default())
-            .collect()?;
+        // A lazy group-by can require the streaming engine, unavailable on Wasm.
+        let counts = format!("{column}_count");
+        let groupby_df = self.df.column(&column)?.as_materialized_series()
+            .value_counts(false, true, counts.clone().into(), false)?
+            .sort([counts], SortMultipleOptions::default())?;
 
         debug!("groupby_df={:?}", groupby_df);
 
@@ -543,41 +540,15 @@ impl Data for PolarsData {
         let property_x_name = property_x.property().name().as_str();
         let property_y_name = property_y.property().name().as_str();
 
-        let properties_df = self.df.select([property_x_name, property_y_name]).unwrap();
-
-        let min_df = properties_df.min_horizontal().unwrap().unwrap();
-        let max_df = properties_df.max_horizontal().unwrap().unwrap();
-        // debug!("min_df={:?}, max_df={:?}", min_df, max_df);
-
-        let min_x = property_x.min().unwrap_or(
-            min_df
-                .get(0)
-                .expect("0")
-                .try_extract::<f32>()
-                .expect("min_x") as i64,
-        ) as f32;
-        let max_x = property_x.max().unwrap_or(
-            max_df
-                .get(0)
-                .expect("0")
-                .try_extract::<f32>()
-                .expect("max_x") as i64,
-        ) as f32;
-
-        let min_y = property_y.min().unwrap_or(
-            min_df
-                .get(0)
-                .expect("0")
-                .try_extract::<f32>()
-                .expect("min_y") as i64,
-        ) as f32;
-        let max_y = property_y.max().unwrap_or(
-            max_df
-                .get(0)
-                .expect("0")
-                .try_extract::<f32>()
-                .expect("max_y") as i64,
-        ) as f32;
+        // Bounds are per axis. Horizontal reductions mix X and Y in each row.
+        let bounds = |range: &PropertyRange| {
+            let series = self.df.column(range.property().name()).unwrap().as_materialized_series();
+            let min = range.min().unwrap_or_else(|| series.min::<i64>().unwrap().unwrap());
+            let max = range.max().unwrap_or_else(|| series.max::<i64>().unwrap().unwrap());
+            (min as f32, max as f32)
+        };
+        let (min_x, max_x) = bounds(&property_x);
+        let (min_y, max_y) = bounds(&property_y);
 
         let property_x_step = (((max_x - min_x) / x_n as f32).ceil()) as i64;
 
@@ -769,7 +740,7 @@ impl Data for PolarsData {
                             let unique_values = self
                                 .df
                                 .column(name)
-                                .and_then(|v| v.unique())
+                                .and_then(|v| v.unique_stable())
                                 .map(|u| {
                                     u.as_materialized_series()
                                         .rechunk()
@@ -863,39 +834,15 @@ impl Data for PolarsData {
         offset: usize,
         limit: usize,
     ) -> Result<DataLump, WapukuError> {
-        let columns = self.df.columns();
-        debug!("columns.len()={}", columns.len());
-
-        columns.iter().enumerate().try_fold(DataLump::new(frame_id, offset, limit, columns.len()), |mut a, (col, s)| {
-            debug!("col()={}", col);
-
-            match s.dtype() {//TODO dtype into wdtype
-                DataType::Boolean => {
-                    a.add_column(WapukuDataType::Boolean, s.name().to_string())
-                }
-
-                DataType::UInt8 | DataType::UInt16 | DataType::UInt32 | DataType::UInt64 | DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64 => {
-                    a.add_column(WapukuDataType::Numeric, s.name().to_string())
-                }
-
-                DataType::Float32 | DataType::Float64 => {
-                    a.add_column(WapukuDataType::Numeric, s.name().to_string())
-                }
-
-                DataType::String | DataType::Binary | DataType::Date | DataType::Datetime(_, _) | DataType::Duration(_) | DataType::Time | DataType::Array(_, _) | DataType::List(_) | /*DataType::Object | */
-                DataType::Null | DataType::Categorical(_, _) | /*DataType::Struct(_) |*/ DataType::Unknown(_) => {
-                    a.add_column(WapukuDataType::String, s.name().to_string())
-                }
-                //TODO
-                _ => {}
-            };
-
-            s.as_materialized_series().iter().skip(offset).take(limit).enumerate().map(|(row, v)| (row, v.to_string())).for_each(|(row, v)| {
-                a.set_value(row, col, v);
-            });
-
-            Ok(a)
-        })
+        let page = self.df.slice(offset as i64, limit);
+        let mut lump = DataLump::new(frame_id, offset, page.height(), page.width());
+        for (col, column) in page.columns().iter().enumerate() {
+            lump.add_column(map_to_wapuku(column.dtype()), column.name().to_string());
+            for (row, value) in column.as_materialized_series().iter().enumerate() {
+                lump.set_value(row, col, value.to_string());
+            }
+        }
+        Ok(lump)
     }
 
     fn apply_filter(&self, _frame_id: u128, filter: Filter) -> Result<FilteredFame, WapukuError> {
@@ -1089,7 +1036,13 @@ mod filter_test {
     use crate::model::{Condition, ConditionType, Filter};
     use crate::polars_df::tests::dummy_filter;
     use log::debug;
-    use polars::prelude::Expr;
+    use polars::prelude::*;
+
+    fn matches_filter(filter: Filter, df: DataFrame) -> Vec<bool> {
+        let expr: Expr = filter.into();
+        let mask = df.lazy().select([expr]).collect().unwrap();
+        mask.columns()[0].bool().unwrap().into_no_null_iter().collect()
+    }
 
     #[test]
     pub fn test_string_pattern() {
@@ -1104,14 +1057,8 @@ mod filter_test {
             None,
         );
 
-        let expr: Expr = filter.into();
-
-        println!("expr={:?}", expr);
-
-        assert_eq!(
-            "col(\"property_2\").str.contains([Utf8(aaaa)])",
-            format!("{:?}", expr)
-        );
+        let df = df!("property_2" => ["xaaaa", "aaa"]).unwrap();
+        assert_eq!(matches_filter(filter, df), [true, false]);
     }
 
     #[test]
@@ -1128,14 +1075,8 @@ mod filter_test {
             None,
         );
 
-        let expr: Expr = filter.into();
-
-        println!("expr={:?}", expr);
-
-        assert_eq!(
-            "[([(col(\"property_1\")) >= (-10.0)]) & ([(col(\"property_1\")) <= (10.0)])]",
-            format!("{:?}", expr)
-        );
+        let df = df!("property_1" => [-10, 10, 11]).unwrap();
+        assert_eq!(matches_filter(filter, df), [true, true, false]);
     }
 
     #[test]
@@ -1178,9 +1119,8 @@ mod filter_test {
             None,
         );
 
-        let expr: Expr = filter.into();
-
-        assert_eq!("[(col(\"property_2\").str.contains([Utf8(aaaa)])) & (col(\"property_2\").str.contains([Utf8(bbb)]))]", format!("{:?}", expr));
+        let df = df!("property_2" => ["aaaabbb", "aaaa", "bbb"]).unwrap();
+        assert_eq!(matches_filter(filter, df), [true, false, false]);
     }
 
     #[test]
@@ -1502,6 +1442,13 @@ pub(crate) fn group_by_2<E: AsRef<[Expr]>>(
         // ])
         .collect()?;
 
+    // The secondary key is sorted only within each primary group. A global
+    // sorted flag lets range filters skip matching rows in other groups.
+    df.apply(secondary_group_by_field, |column| {
+        let mut column = column.clone();
+        column.set_sorted_flag(IsSorted::Not);
+        column
+    })?;
     df.rename(secondary_group_by_field, "secondary_group_field".into())
         .expect("rename secondary_group_field");
 
@@ -1656,7 +1603,9 @@ pub fn describe_with_params(
             if value.is_null() {
                 agg_col.push(None);
             } else {
-                agg_col.push(Some(value.to_string()));
+                // Transpose coerces the aggregates to strings. Display adds quotes
+                // which would turn numeric values into nulls on the cast below.
+                agg_col.push(Some(value.str_value().into_owned()));
             }
         }
     }
@@ -1714,7 +1663,6 @@ pub fn describe_with_params(
 
 #[cfg(test)]
 pub(super) mod tests {
-    #![feature(async_fn_in_trait)]
 
     use std::collections::HashSet;
     use std::fs::File;
@@ -1723,11 +1671,7 @@ pub(super) mod tests {
     use log::debug;
     use polars::datatypes::AnyValue::List;
     use polars::df;
-    use polars::export::arrow::compute::filter::filter;
-    use polars::export::arrow::io::ipc::read::FileReader;
-    use polars::export::chrono;
-    use polars::export::chrono::{NaiveDate, NaiveDateTime};
-    use polars::prelude::LiteralValue::DateTime;
+    use chrono::{NaiveDate, NaiveDateTime};
     use polars::prelude::*;
     // use polars::io::prelude::utils::
     use polars::io::mmap::MmapBytesReader;
@@ -1768,7 +1712,7 @@ pub(super) mod tests {
     #[test]
     fn test_build_summary_dates() {
         let date_series = DatetimeChunked::from_naive_datetime(
-            "days",
+            "days".into(),
             vec![
                 chrono::NaiveDateTime::parse_from_str("2023-01-01 00:00:01", "%Y-%m-%d %H:%M:%S")
                     .unwrap(),
@@ -1790,7 +1734,7 @@ pub(super) mod tests {
 
         debug!("date_series={:?}", date_series.dtype());
 
-        let df = DataFrame::new(vec![date_series]).unwrap();
+        let df = DataFrame::new_infer_height(vec![date_series.into()]).unwrap();
 
         // let df = ParquetReader::new(File::open("../wapuku-egui/www/data/userdata1.parquet").unwrap()).finish().unwrap();
 
@@ -1832,8 +1776,8 @@ pub(super) mod tests {
 
     #[test]
     fn test_build_date_histogram_f32() {
-        let df = DataFrame::new(vec![DatetimeChunked::from_naive_datetime(
-            "registration_dttm",
+        let df = DataFrame::new_infer_height(vec![DatetimeChunked::from_naive_datetime(
+            "registration_dttm".into(),
             vec![
                 chrono::NaiveDateTime::parse_from_str("2023-01-01 00:00:01", "%Y-%m-%d %H:%M:%S")
                     .unwrap(),
@@ -1850,7 +1794,7 @@ pub(super) mod tests {
             ],
             TimeUnit::Milliseconds,
         )
-        .into_series()])
+        .into_series().into()])
         .unwrap();
 
         // let df = ParquetReader::new(File::open("../wapuku-egui/www/data/userdata1.parquet").unwrap()).finish().unwrap();
@@ -1939,14 +1883,12 @@ pub(super) mod tests {
 
         let y = histogram.values();
         println!("y={:?}", y);
-        assert_eq!(y.get(0).unwrap().0, "(-inf, 0.00]");
-        assert_eq!(y.get(0).unwrap().1, 0);
-        assert_eq!(y.get(3).unwrap().0, "(0.80, 1.20]");
-        assert_eq!(y.get(3).unwrap().1, 3);
-
-        // let histogram = data.build_histogram(0u128, String::from("property_3"), Some(10)).expect("build_histogram");
-        //
-        // println!("histogram={:?}", histogram);
+        // Polars 0.53 uses ten bins over the observed range.
+        assert_eq!(y.len(), 10);
+        assert_eq!(y[0].0, "[1.00, 1.20]");
+        assert_eq!(y[4].0, "(1.80, 2.00]");
+        assert_eq!(y[9].0, "(2.80, 3.00]");
+        assert_eq!(y.iter().map(|(_, n)| *n).collect::<Vec<_>>(), [3,0,0,0,3,0,0,0,0,3]);
     }
 
     #[test]
@@ -2538,16 +2480,16 @@ pub(super) mod tests {
         debug!("3. wapuku: df={:?}", df);
 
         assert_eq!(
-            *df.column("field_3_value").expect("field_3_value"),
+            *df.column("field_3_value").expect("field_3_value").as_materialized_series(),
             Series::new(
-                "field_3_value",
+                "field_3_value".into(),
                 [
-                    List(Series::new("", ["a"])),
-                    List(Series::new("", ["b", "c"])),
-                    List(Series::new("", ["d"])),
-                    List(Series::new("", ["h", "ii"])),
-                    List(Series::new("", ["dd", "e"])),
-                    List(Series::new("", ["f", "g"])),
+                    List(Series::new("".into(), ["a"])),
+                    List(Series::new("".into(), ["b", "c"])),
+                    List(Series::new("".into(), ["d"])),
+                    List(Series::new("".into(), ["dd", "e"])),
+                    List(Series::new("".into(), ["f", "g"])),
+                    List(Series::new("".into(), ["h", "ii"])),
                 ]
             )
         );
@@ -2854,9 +2796,9 @@ pub(super) mod tests {
 
         assert_eq!(
             summary_df
-                .get_columns()
+                .columns()
                 .iter()
-                .map(|s| s.name())
+                .map(|s| s.name().as_str())
                 .collect::<Vec<&str>>(),
             vec!["name", "kurtosis"]
         );
@@ -2887,7 +2829,7 @@ pub(super) mod tests {
         std::env::set_var("POLARS_FMT_MAX_COLS", "100");
         std::env::set_var("POLARS_FMT_MAX_ROWS", "100");
 
-        let df = DataFrame::new(vec![Series::new("days", [f32::NAN].as_ref())])?;
+        let df = df!("days" => [f32::NAN])?;
 
         let summary_df = describe(&df.lazy())?;
 

@@ -30,8 +30,6 @@ use wapuku_model::model::*;
 use crate::visualization::VisualDataController;
 use wapuku_common_web::workers::*;
 
-pub use wapuku_common_web::init_worker;
-pub use wapuku_common_web::init_pool;
 pub use wapuku_common_web::run_in_pool;
 use wapuku_common_web::log;
 

@@ -12,76 +12,36 @@ This repository is a Rust workspace with two browser-facing frontends:
 
 Each frontend also has its own `www/` folder with an npm/webpack toolchain.
 
-## Current Ground Truth
+## Polars in the browser
 
-As of 2026-03-19, the old machine-local Rust path dependencies have been removed from this repo and replaced with registry dependencies where possible.
+The deployed viewer is `wapuku-egui`. The workspace uses Polars 0.53, Rayon 1.12 and wasm-bindgen 0.2.114 with the matching CLI in `vendor/wbg114`. Keep the patches in the root Cargo manifest. The viewer builds without the neighboring fork checkouts. The older `wapuku-ui` client is outside the Cargo workspace and uses the separate `legacy-ui` worker protocol.
 
-Key points:
+The historical Polars fork called Wapuku's exported `get_pool` through an extern declaration in `polars-core`. Searching only the application misses that call. In Polars 0.53 the browser Wasm implementation of `polars_core::POOL` uses Rayon's global registry for thread counts, scopes and parallel iterators. Verify this integration when upgrading Polars.
 
-- The workspace no longer depends on local `../../polars`, `../../wasm-bindgen`, or `../../rayon` checkouts.
-- `wapuku-model` now uses `polars = 0.36.2` from crates.io.
-- wasm crates now use registry `wasm-bindgen` instead of local path patches.
-- The direct local `rayon` dependency was removed.
+- `wapuku-egui/www/index.js` chooses the threaded build on cross-origin isolated pages with shared memory. The HTTPS server in `www/serve.mjs` sends COOP `same-origin` and COEP `require-corp`. Non-isolated pages, including ordinary GitHub Pages deployments, use the inline build.
+- `wapuku-common-web/www/wasm-worker-base.js` passes the compiled module and shared memory to a coordinator and up to four Rayon workers. The coordinator calls `init_pool` in `wapuku-common-web/src/pool.rs` before the first Polars call. Building the registry waits for worker startup and must happen off the browser main thread.
+- Each worker receives one Rayon thread builder through a channel and runs it. The coordinator verifies readiness with a broadcast, then processes owned requests in order. The UI polls for results. Keep data frames on the coordinator and UI state on the main thread.
+- On startup failure the launcher terminates the partial pool and loads a separate inline Wasm instance.
 
-## Important Finding About The Old Rayon/Wasm Setup
+## Build and verification
 
-The repo had a custom worker/bootstrap layer that looked like a hand-rolled `wasm-bindgen-rayon` setup.
+Use nightly Rust with `rust-src` and `wasm32-unknown-unknown`, clang, and a recent Node.js with ES module support. Run from the workspace root.
 
-However, the currently used code path was not actually using a Rayon thread pool for app work:
+```sh
+cargo test --locked -p wapuku-model --features parquet
+cd wapuku-egui
+(cd www && npm ci)
+./build.sh --test
+./build.sh
+```
 
-- `PoolWorker::run_in_pool(...)` posts a closure to a dedicated Web Worker.
-- `wapuku-common-web::run_in_pool` just executes that closure in the worker.
-- The old `get_pool` / Rayon thread-pool bookkeeping had no call sites in the app logic.
+The test build in `target/smoke` runs the worker protocol under Node, checks Polars thread counts, opens CSV and Parquet data and inspects egui summary and table text. The production webpack build goes to `www/dist`. A browser check should also open files through Load and inspect Data on both an isolated and an ordinary page. Check the console for `Wapuku Rayon pool ready` or `Wapuku inline mode`.
 
-Because of that, removing the local `rayon` fork did not remove the app's actual background execution path. The current background model is still "run work in one dedicated worker", not "fan out work across a Rayon pool".
+## Historical dependency notes from March 2026
 
-The backup at `../wasm-bindgen-rayon/` is the upstream helper crate repo, not a checkout that contains patched `wasm-bindgen/` and `rayon/` source trees. It was not wired into the workspace in this pass.
+The following audit, toolchain pins and follow-up suggestions describe the previous dependency set. Check the current manifests and lockfiles before using them.
 
-## Rust Changes Made
-
-- Removed stale root and crate-level `[patch.crates-io]` entries that pointed at missing local checkouts.
-- Removed nested `[workspace]` sections from member crates that were making Cargo treat them as separate workspace roots.
-- Replaced path `polars` dependencies with registry `0.36.2`.
-- Simplified `wapuku-common-web/src/lib.rs`:
-  - kept the JS-facing `init_pool`, `init_worker`, and `run_in_pool` API stable;
-  - removed the unused Rayon pool storage / `get_pool` implementation;
-  - made `init_pool` a no-op compatibility hook.
-- Removed stale `#![feature(async_fn_in_trait)]` crate attributes.
-- Removed stale Cargo manifest sections that Cargo was ignoring (`[unstable]`, `[env]`).
-
-## Rust Verification Status
-
-Verified working on the pinned project toolchain (`nightly-2023-12-23-x86_64-unknown-linux-gnu`):
-
-- `cargo check -p wapuku-model`
-- `cargo check -p wapuku-common-web`
-
-Still blocked:
-
-- `cargo check -p wapuku-ui --target wasm32-unknown-unknown`
-- `cargo check -p wapuku-egui --target wasm32-unknown-unknown`
-
-Those wasm checks now fail for environment reasons, not missing path dependencies:
-
-- `clang` is missing for `lz4-sys` / `zstd-sys` when compiling the Polars stack for `wasm32-unknown-unknown`.
-
-## Frontend / npm Status
-
-Both frontend lockfiles were already refreshed in the prior pass.
-
-Current npm audit status:
-
-- `wapuku-ui/www`: `0` vulnerabilities
-- `wapuku-egui/www`: `0` vulnerabilities
-
-Full frontend bundle builds still depend on generated wasm `pkg/` directories:
-
-- `wapuku-ui/pkg`
-- `wapuku-egui/pkg`
-
-Until wasm builds succeed, webpack builds fail because imports like `../pkg/wapuku_ui` and `../pkg/wapuku_egui` do not exist.
-
-## Rust Security Status
+### Rust Security Status
 
 A current `cargo-audit` scan was run with a modern host toolchain via:
 
@@ -114,7 +74,7 @@ RustSec informational warnings still remain for unmaintained/yanked/unsound crat
 
 Those are not all immediate vulnerabilities, but they are good upgrade targets for future cleanup.
 
-## Rust Dependency Refresh Applied
+### Rust Dependency Refresh Applied
 
 The current `Cargo.lock` was refreshed conservatively and now includes newer compatible versions for several fixable crates, including:
 
@@ -135,7 +95,7 @@ Rayon was pinned back to versions compatible with the pinned nightly:
 - `rayon 1.8.0`
 - `rayon-core 1.12.0`
 
-## Toolchain Notes
+### Toolchain Notes
 
 The repository still pins:
 
@@ -153,7 +113,7 @@ There is also a newer installed toolchain on this machine:
 
 It was enough for some modern dependency checks, but not enough to accept `time >= 0.3.47`, which needs Rust 1.88+.
 
-## Recommended Next Steps
+### Recommended Next Steps
 
 1. Install or configure `clang` for `wasm32-unknown-unknown` builds.
 2. Re-run the wasm frontend builds to regenerate `pkg/` output.
@@ -162,7 +122,7 @@ It was enough for some modern dependency checks, but not enough to accept `time 
 5. Decide whether the remaining `fast-float` advisory justifies a larger Polars upgrade or a patched dependency strategy.
 6. If reducing informational RustSec warnings matters, investigate major upgrades for `rfd` / `eframe` / GTK3-related dependencies.
 
-## High-Signal Commands
+### High-Signal Commands
 
 Commands that were useful in this pass:
 
