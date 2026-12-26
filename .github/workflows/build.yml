@@ -49,7 +49,7 @@ jobs:
           cd wapuku/wapuku-egui/www
           npm ci
           npm audit --audit-level=low
-          npm ls engine.io --all
+          npm ls cross-spawn terser --all
           cd ..
           ./build.sh --test
           ./build.sh

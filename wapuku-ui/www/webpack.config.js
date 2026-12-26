@@ -1,4 +1,3 @@
-const path = require('path');
 const CopyWebpackPlugin = require('copy-webpack-plugin');
 
 module.exports = {
@@ -12,13 +11,6 @@ module.exports = {
   ],
   experiments: {
     asyncWebAssembly: true
-  },
-  devServer: {
-    static: {
-      directory: path.join(__dirname, 'data')
-    },
-    compress: false,
-    port: 7777,
   },
   watchOptions: {
     aggregateTimeout: 1000,
